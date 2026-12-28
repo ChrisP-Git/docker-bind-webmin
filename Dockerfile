@@ -35,7 +35,7 @@ RUN set -eu; \
 
 COPY --chmod=755 entrypoint.sh /sbin/entrypoint.sh
 
-EXPOSE 53/udp 53/tcp 10000/tcp
+EXPOSE 53/udp 53/tcp 443/tcp 853/tcp 10000/tcp
 
 VOLUME ["/data"]
 

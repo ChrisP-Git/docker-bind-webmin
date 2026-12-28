@@ -9,6 +9,7 @@ Based on Debian 13 (trixie), BIND 9.20 and the current Webmin release. Fork of [
   - [Installation](#installation)
   - [Quickstart](#quickstart)
   - [Security](#security)
+  - [DNS over TLS and DNS over HTTPS](#dns-over-tls-and-dns-over-https)
   - [Command-line arguments](#command-line-arguments)
   - [Persistence](#persistence)
 - [Maintenance](#maintenance)
@@ -85,6 +86,26 @@ Read the blog post [Deploying a DNS Server using Docker](http://www.damagehead.c
 - The [docker-compose.yml](docker-compose.yml) file drops the Linux capabilities that the image does not need and sets `no-new-privileges`.
 - By default BIND answers recursive queries only for its own networks. Behind Docker's NAT, clients can appear to come from the Docker bridge, which is one of them. If port 53 is reachable from the Internet, set `allow-recursion` explicitly, or `recursion no;` for an authoritative-only server.
 - Rebuild the image regularly (`make`) to pick up Debian, BIND and Webmin security updates.
+
+## DNS over TLS and DNS over HTTPS
+
+BIND can also answer encrypted queries. Both are disabled by default:
+
+| Variable | Protocol | Port to publish |
+|---|---|---|
+| `BIND_DOT_ENABLED=true` | DNS over TLS | `853:853/tcp` |
+| `BIND_DOH_ENABLED=true` | DNS over HTTPS, at `https://<name>/dns-query` | `443:443/tcp` |
+
+Unencrypted DNS stays available on port 53. The same access rules, such as `allow-recursion`, apply to all protocols.
+
+On first use a self-signed certificate is created in `/data/bind/etc/tls`. Most clients, such as Android's Private DNS and web browsers, refuse it: replace `fullchain.pem` and `privkey.pem` with a certificate valid for the name that clients use, for example from Let's Encrypt, then restart the container. Do the same after each renewal.
+
+```bash
+dig +tls @<host address> example.com
+dig +https @<host address> example.com
+```
+
+The settings are written to `named.conf.encrypted` and `named.conf.encrypted-options` in `/data/bind/etc` at each start, so do not edit these two files. `named.conf` and the `options` block get an `include` line for them the first time.
 
 ## Command-line arguments
 
