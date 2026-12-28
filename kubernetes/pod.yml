@@ -7,10 +7,10 @@ metadata:
 spec:
   containers:
     - name: bind
-      image: sameersbn/bind
+      image: crispychrispe/bind9-webmin2
       env:
         - name: WEBMIN_ENABLED
-          value: false
+          value: "false"
       ports:
         - containerPort: 53
           protocol: UDP

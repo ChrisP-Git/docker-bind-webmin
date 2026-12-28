@@ -1,0 +1,6 @@
+.git
+.github
+.circleci
+kubernetes
+scripts
+*.md

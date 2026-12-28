@@ -1,4 +1,4 @@
 all: build
 
 build:
-	@docker build --tag=crispychrispe/bind9-webmin2 .
+	@docker build --pull --tag=crispychrispe/bind9-webmin2 .

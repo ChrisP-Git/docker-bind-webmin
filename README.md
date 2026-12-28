@@ -1,6 +1,6 @@
-[![Circle CI](https://circleci.com/gh/sameersbn/docker-bind.svg?style=shield)](https://circleci.com/gh/sameersbn/docker-bind) [![Docker Repository on Quay.io](https://quay.io/repository/sameersbn/bind/status "Docker Repository on Quay.io")](https://quay.io/repository/sameersbn/bind)
+# crispychrispe/bind9-webmin2
 
-# sameersbn/bind:9.16.1-20200524
+Based on Debian 13 (trixie), BIND 9.20 and the current Webmin release. Fork of [sameersbn/docker-bind](https://github.com/sameersbn/docker-bind).
 
 - [Introduction](#introduction)
   - [Contributing](#contributing)
@@ -8,6 +8,7 @@
 - [Getting started](#getting-started)
   - [Installation](#installation)
   - [Quickstart](#quickstart)
+  - [Security](#security)
   - [Command-line arguments](#command-line-arguments)
   - [Persistence](#persistence)
 - [Maintenance](#maintenance)
@@ -26,7 +27,6 @@ If you find this image useful here's how you can help:
 
 - Send a pull request with your awesome features and bug fixes
 - Help users resolve their [issues](../../issues?q=is%3Aopen+is%3Aissue).
-- Support the development of this image with a [donation](http://www.damagehead.com/donate/)
 
 ## Issues
 
@@ -44,18 +44,16 @@ If the above recommendations do not help then [report your issue](../../issues/n
 
 ## Installation
 
-Automated builds of the image are available on [Dockerhub](https://hub.docker.com/r/sameersbn/bind) and is the recommended method of installation.
-
-> **Note**: Builds are also available on [Quay.io](https://quay.io/repository/sameersbn/bind)
+The image is available on [Dockerhub](https://hub.docker.com/r/crispychrispe/bind9-webmin2) and is the recommended method of installation.
 
 ```bash
-docker pull sameersbn/bind:9.16.1-20200524
+docker pull crispychrispe/bind9-webmin2:latest
 ```
 
 Alternatively you can build the image yourself.
 
 ```bash
-docker build -t sameersbn/bind github.com/sameersbn/docker-bind
+docker build --pull -t crispychrispe/bind9-webmin2 https://github.com/ChrisP-Git/docker-bind-webmin.git
 ```
 
 ## Quickstart
@@ -64,18 +62,29 @@ Start BIND using:
 
 ```bash
 docker run --name bind -d --restart=always \
-  --publish 53:53/tcp --publish 53:53/udp --publish 10000:10000/tcp \
+  --publish 53:53/tcp --publish 53:53/udp --publish 127.0.0.1:10000:10000/tcp \
   --volume /srv/docker/bind:/data \
-  sameersbn/bind:9.16.1-20200524
+  crispychrispe/bind9-webmin2:latest
 ```
 
 *Alternatively, you can use the sample [docker-compose.yml](docker-compose.yml) file to start the container using [Docker Compose](https://docs.docker.com/compose/)*
 
-When the container is started the [Webmin](http://www.webmin.com/) service is also started and is accessible from the web browser at https://localhost:10000. Login to Webmin with the username `root` and password `password`. Specify `--env ROOT_PASSWORD=secretpassword` on the `docker run` command to set a password of your choosing.
+When the container is started the [Webmin](http://www.webmin.com/) service is also started and is accessible from the web browser at https://localhost:10000. Login to Webmin with the username `root`. The password is, in this order:
+
+- the value of `ROOT_PASSWORD`, or the content of the file named by `ROOT_PASSWORD_FILE` (for Docker secrets);
+- otherwise a random password, generated for each new container and printed in its logs: `docker logs bind 2>&1 | grep 'Generated Webmin password'`.
 
 The launch of Webmin can be disabled by adding `--env WEBMIN_ENABLED=false` to the `docker run` command. Note that the `ROOT_PASSWORD` parameter has no effect when the launch of Webmin is disabled.
 
 Read the blog post [Deploying a DNS Server using Docker](http://www.damagehead.com/blog/2015/04/28/deploying-a-dns-server-using-docker/) for an example use case.
+
+## Security
+
+- Webmin is a root shell on the container. The examples publish it on `127.0.0.1` only. To reach it from other machines, publish it on a LAN address (`--publish 192.168.1.10:10000:10000/tcp`), use an SSH tunnel, or a reverse proxy with authentication. Do not expose it to the Internet.
+- The Webmin TLS certificate and the `rndc` key are generated on first start and kept in `/data`. To renew them, delete `/data/webmin/etc/miniserv.pem` or `/data/bind/etc/rndc.key` and restart the container.
+- The [docker-compose.yml](docker-compose.yml) file drops the Linux capabilities that the image does not need and sets `no-new-privileges`.
+- By default BIND answers recursive queries only for its own networks. Behind Docker's NAT, clients can appear to come from the Docker bridge, which is one of them. If port 53 is reachable from the Internet, set `allow-recursion` explicitly, or `recursion no;` for an authoritative-only server.
+- Rebuild the image regularly (`make`) to pick up Debian, BIND and Webmin security updates.
 
 ## Command-line arguments
 
@@ -83,9 +92,9 @@ You can customize the launch command of BIND server by specifying arguments to `
 
 ```bash
 docker run --name bind -it --rm \
-  --publish 53:53/tcp --publish 53:53/udp --publish 10000:10000/tcp \
+  --publish 53:53/tcp --publish 53:53/udp --publish 127.0.0.1:10000:10000/tcp \
   --volume /srv/docker/bind:/data \
-  sameersbn/bind:9.16.1-20200524 -h
+  crispychrispe/bind9-webmin2:latest -h
 ```
 
 ## Persistence
@@ -124,7 +133,7 @@ To upgrade to newer releases:
   1. Download the updated Docker image:
 
   ```bash
-  docker pull sameersbn/bind:9.16.1-20200524
+  docker pull crispychrispe/bind9-webmin2:latest
   ```
 
   2. Stop the currently running image:
@@ -142,10 +151,25 @@ To upgrade to newer releases:
   4. Start the updated image
 
   ```bash
-  docker run -name bind -d \
+  docker run --name bind -d \
     [OPTIONS] \
-    sameersbn/bind:9.16.1-20200524
+    crispychrispe/bind9-webmin2:latest
   ```
+
+### From an image based on Debian 12 (BIND 9.18)
+
+Back up `/data` first. On first start the container upgrades the Webmin configuration, and replaces the TLS and `rndc` keys if they are the ones that were published in the old image. Then check that:
+
+- your configuration uses no option removed in [BIND 9.20](https://kb.isc.org/docs/bind-920-changes), such as `auto-dnssec` (use `dnssec-policy`). `named` does not start otherwise. You can test it beforehand:
+
+  ```bash
+  docker run --rm --volume /copy/of/srv/docker/bind:/data \
+    crispychrispe/bind9-webmin2:latest named-checkconf -z
+  ```
+
+- `allow-transfer` is set if you have secondary servers: zone transfers are now refused by default.
+- `ROOT_PASSWORD` is set if you relied on the default password `password`, which no longer exists.
+- Webmin is published on an address you can reach (see [Security](#security)).
 
 ## Shell Access
 

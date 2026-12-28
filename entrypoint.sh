@@ -25,7 +25,6 @@ file_env() {
 
 file_env 'ROOT_PASSWORD'
 
-ROOT_PASSWORD=${ROOT_PASSWORD:-password}
 WEBMIN_ENABLED=${WEBMIN_ENABLED:-true}
 WEBMIN_INIT_SSL_ENABLED=${WEBMIN_INIT_SSL_ENABLED:-true}
 WEBMIN_INIT_REDIRECT_PORT=${WEBMIN_INIT_REDIRECT_PORT:-10000}
@@ -34,81 +33,157 @@ WEBMIN_INIT_REFERERS=${WEBMIN_INIT_REFERERS:-NONE}
 BIND_DATA_DIR=${DATA_DIR}/bind
 WEBMIN_DATA_DIR=${DATA_DIR}/webmin
 
+DEFAULTS_DIR=/usr/local/share/defaults
+
+# Private keys that were baked into the image published on 2024-03-31. Anyone
+# can extract them from it, so volumes that still hold them get new ones.
+LEAKED_KEYS="
+52a251de8c94f4bf7882fa212661f347835e650744497796cb53a44cb94a4eaf
+7a5fb660fc359e03ffd16476adfb64682c17d9a919bb1849085216607d6909e7
+"
+
+# usage: needs_new_key FILE
+needs_new_key() {
+  [ -s "$1" ] || return 0
+  local sum
+  sum="$(sha256sum < "$1")"
+  [[ "${LEAKED_KEYS}" == *"${sum%% *}"* ]]
+}
+
+# usage: set_conf FILE KEY VALUE
+set_conf() {
+  local file="$1" key="$2" value="$3" tmp
+  tmp="$(mktemp)"
+  grep -v "^${key}=" "${file}" > "${tmp}" || true
+  printf '%s=%s\n' "${key}" "${value}" >> "${tmp}"
+  # write in place to keep the owner and mode of the file
+  cat "${tmp}" > "${file}"
+  rm -f "${tmp}"
+}
+
 create_bind_data_dir() {
-  mkdir -p ${BIND_DATA_DIR}
+  mkdir -p "${BIND_DATA_DIR}"
 
   # populate default bind configuration if it does not exist
-  if [ ! -d ${BIND_DATA_DIR}/etc ]; then
-    mv /etc/bind ${BIND_DATA_DIR}/etc
+  if [ ! -d "${BIND_DATA_DIR}/etc" ]; then
+    cp -a "${DEFAULTS_DIR}/bind" "${BIND_DATA_DIR}/etc"
   fi
   rm -rf /etc/bind
-  ln -sf ${BIND_DATA_DIR}/etc /etc/bind
-  chmod -R 0775 ${BIND_DATA_DIR}
-  chown -R ${BIND_USER}:${BIND_USER} ${BIND_DATA_DIR}
+  ln -s "${BIND_DATA_DIR}/etc" /etc/bind
 
-  if [ ! -d ${BIND_DATA_DIR}/lib ]; then
-    mkdir -p ${BIND_DATA_DIR}/lib
-    chown ${BIND_USER}:${BIND_USER} ${BIND_DATA_DIR}/lib
-  fi
+  mkdir -p "${BIND_DATA_DIR}/lib"
   rm -rf /var/lib/bind
-  ln -sf ${BIND_DATA_DIR}/lib /var/lib/bind
+  ln -s "${BIND_DATA_DIR}/lib" /var/lib/bind
+
+  if needs_new_key /etc/bind/rndc.key; then
+    echo "Generating a new rndc key..."
+    rm -f /etc/bind/rndc.key
+    rndc-confgen -a -c /etc/bind/rndc.key > /dev/null
+  fi
+
+  # TSIG and DNSSEC private keys live here: nothing for other users
+  chown -R "${BIND_USER}:${BIND_USER}" "${BIND_DATA_DIR}"
+  chmod -R u=rwX,g=rwX,o= "${BIND_DATA_DIR}"
+}
+
+# Volumes created by an older image hold the configuration of an older Webmin.
+# Run the same upgrade as the Debian package does.
+upgrade_webmin_config() {
+  local installed
+  installed="$(cat /usr/share/webmin/version)"
+  if [ "$(cat /etc/webmin/version 2>/dev/null)" == "${installed}" ]; then
+    return
+  fi
+  echo "Upgrading the Webmin configuration to ${installed}..."
+  if ! (
+    cd /usr/share/webmin
+    export config_dir=/etc/webmin var_dir=/var/webmin perl=/usr/bin/perl
+    export autoos=1 port=10000 login=root crypt=x ssl=1 atboot='' makeboot=''
+    export nochown=1 autothird=1 noperlpath=1 nouninstall=1 nostart=1 nostop=1 nodepsmsg=1
+    ./setup.sh
+  ) > /var/webmin/setup.log 2>&1 < /dev/null; then
+    echo >&2 "warning: the Webmin configuration upgrade failed:"
+    tail -n 20 /var/webmin/setup.log >&2
+  fi
 }
 
 create_webmin_data_dir() {
-  mkdir -p ${WEBMIN_DATA_DIR}
-  chmod -R 0755 ${WEBMIN_DATA_DIR}
-  chown -R root:root ${WEBMIN_DATA_DIR}
+  mkdir -p "${WEBMIN_DATA_DIR}"
 
   # populate the default webmin configuration if it does not exist
-  if [ ! -d ${WEBMIN_DATA_DIR}/etc ]; then
-    mv /etc/webmin ${WEBMIN_DATA_DIR}/etc
+  if [ ! -d "${WEBMIN_DATA_DIR}/etc" ]; then
+    cp -a "${DEFAULTS_DIR}/webmin" "${WEBMIN_DATA_DIR}/etc"
   fi
   rm -rf /etc/webmin
-  ln -sf ${WEBMIN_DATA_DIR}/etc /etc/webmin
+  ln -s "${WEBMIN_DATA_DIR}/etc" /etc/webmin
+
+  upgrade_webmin_config
+
+  if needs_new_key /etc/webmin/miniserv.pem; then
+    echo "Generating a new Webmin TLS certificate..."
+    local tmp
+    tmp="$(mktemp -d)"
+    openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 1825 \
+      -subj "/CN=$(hostname)" -addext "subjectAltName=DNS:$(hostname),DNS:localhost" \
+      -keyout "${tmp}/key" -out "${tmp}/cert" 2> /dev/null
+    (umask 077; cat "${tmp}/cert" "${tmp}/key" > /etc/webmin/miniserv.pem)
+    rm -rf "${tmp}"
+  fi
+
+  # only root runs Webmin; older images left its private key world-readable
+  chown -R root:root "${WEBMIN_DATA_DIR}"
+  chmod -R go= "${WEBMIN_DATA_DIR}"
 }
 
-disable_webmin_ssl() {
-  sed -i 's/ssl=1/ssl=0/g' /etc/webmin/miniserv.conf
-}
+configure_webmin() {
+  local proto
+  for proto in ssl2 ssl3 tls1 tls1_1; do
+    set_conf /etc/webmin/miniserv.conf "no_${proto}" 1
+  done
 
-set_webmin_redirect_port() {
-  echo "redirect_port=$WEBMIN_INIT_REDIRECT_PORT" >> /etc/webmin/miniserv.conf
-}
-
-set_webmin_referers() {
-  echo "referers=$WEBMIN_INIT_REFERERS" >> /etc/webmin/config
+  # named is the main process of the container and there is no service manager:
+  # apply changes with rndc. Stopping named stops the container.
+  set_conf /etc/webmin/bind8/config restart_cmd "rndc reload"
+  set_conf /etc/webmin/bind8/config start_cmd ""
+  set_conf /etc/webmin/bind8/config stop_cmd ""
 }
 
 set_root_passwd() {
-  echo "root:$ROOT_PASSWORD" | chpasswd
+  if [ -n "${ROOT_PASSWORD}" ]; then
+    if [ "${ROOT_PASSWORD}" == "password" ]; then
+      echo >&2 "warning: ROOT_PASSWORD is the old public default, please change it"
+    fi
+    printf 'root:%s\n' "${ROOT_PASSWORD}" | chpasswd
+  elif [[ "$(getent shadow root | cut -d: -f2)" != '$'* ]]; then
+    local generated
+    generated="$(openssl rand -hex 16)"
+    printf 'root:%s\n' "${generated}" | chpasswd
+    echo "ROOT_PASSWORD is not set. Generated Webmin password for root: ${generated}"
+  fi
 }
 
 create_pid_dir() {
-  mkdir -p /var/run/named
-  chmod 0775 /var/run/named
-  chown root:${BIND_USER} /var/run/named
+  mkdir -p /run/named
+  chown "root:${BIND_USER}" /run/named
+  chmod 0775 /run/named
 }
 
 create_bind_cache_dir() {
   mkdir -p /var/cache/bind
+  chown "root:${BIND_USER}" /var/cache/bind
   chmod 0775 /var/cache/bind
-  chown root:${BIND_USER} /var/cache/bind
-}
-
-fix_bind_servicename() {
-  sed -i 's/bind9.service/named.service/g' /etc/webmin/bind8/config
 }
 
 first_init() {
-  if [ ! -f /data/.initialized ]; then
-    set_webmin_redirect_port
+  if [ ! -f "${DATA_DIR}/.initialized" ]; then
+    set_conf /etc/webmin/miniserv.conf redirect_port "${WEBMIN_INIT_REDIRECT_PORT}"
     if [ "${WEBMIN_INIT_SSL_ENABLED}" == "false" ]; then
-      disable_webmin_ssl
+      set_conf /etc/webmin/miniserv.conf ssl 0
     fi
     if [ "${WEBMIN_INIT_REFERERS}" != "NONE" ]; then
-      set_webmin_referers
+      set_conf /etc/webmin/config referers "${WEBMIN_INIT_REFERERS}"
     fi
-    touch /data/.initialized
+    touch "${DATA_DIR}/.initialized"
   fi
 }
 
@@ -129,14 +204,21 @@ fi
 if [[ -z ${1} ]]; then
   if [ "${WEBMIN_ENABLED}" == "true" ]; then
     create_webmin_data_dir
+    configure_webmin
     first_init
     set_root_passwd
-	fix_bind_servicename
+    unset ROOT_PASSWORD
     echo "Starting webmin..."
-    systemctl start webmin
+    /etc/webmin/start
+  fi
+
+  if ! named-checkconf >&2; then
+    echo >&2 "error: the BIND configuration is invalid, see the message above."
+    echo >&2 "BIND 9.20 removed some options of 9.18: see 'Upgrading' in the README."
   fi
 
   echo "Starting named..."
+  unset ROOT_PASSWORD
   exec "$(command -v named)" -u ${BIND_USER} -g ${EXTRA_ARGS}
 else
   exec "$@"
