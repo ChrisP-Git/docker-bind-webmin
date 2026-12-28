@@ -10,6 +10,7 @@ Based on Debian 13 (trixie), BIND 9.20 and the current Webmin release. Fork of [
   - [Quickstart](#quickstart)
   - [Security](#security)
   - [DNS over TLS and DNS over HTTPS](#dns-over-tls-and-dns-over-https)
+  - [Certificates with ACME](#certificates-with-acme)
   - [Command-line arguments](#command-line-arguments)
   - [Persistence](#persistence)
 - [Maintenance](#maintenance)
@@ -99,7 +100,7 @@ BIND can also answer encrypted queries. Both are disabled by default:
 
 Unencrypted DNS stays available on port 53. The same access rules, such as `allow-recursion`, apply to all protocols.
 
-On first use a self-signed certificate is created in `/data/bind/etc/tls`. Most clients, such as Android's Private DNS and web browsers, refuse it: replace `fullchain.pem` and `privkey.pem` with a certificate valid for the name that clients use, for example from Let's Encrypt, then restart the container. Do the same after each renewal.
+On first use a self-signed certificate is created in `/data/bind/etc/tls`. Most clients, such as Android's Private DNS and web browsers, refuse it. Get a valid one with the [ACME module](#certificates-with-acme), or replace it by hand: delete the `.managed` file, replace `fullchain.pem` and `privkey.pem`, and restart the container. A certificate installed by hand is never overwritten.
 
 ```bash
 dig +tls @<host address> example.com
@@ -107,6 +108,21 @@ dig +https @<host address> example.com
 ```
 
 The settings are written to `named.conf.encrypted` and `named.conf.encrypted-options` in `/data/bind/etc` at each start, so do not edit these two files. `named.conf` and the `options` block get an `include` line for them the first time.
+
+## Certificates with ACME
+
+The image includes Certbot, so Webmin can request certificates from Let's Encrypt or another ACME provider. One certificate serves Webmin, DNS over TLS and DNS over HTTPS.
+
+1. In Webmin, open *Webmin > Webmin Configuration > SSL Encryption*, then the *SSL Provider* tab.
+2. Enter all the names that clients use, for example `dns.example.com` and `webmin.example.com`.
+3. Choose how the provider checks that you control these names:
+   - *DNS validation using BIND*: the names must be in a master zone of this server, and the Internet must use this server for that zone. No other port is needed.
+   - *Certbot built-in webserver*: the names must point to your public address, and port 80 must reach the container (`80:80/tcp`).
+4. Set *Automatic renewal interval* to 1 month, then request the certificate. Without it the certificate is not renewed.
+
+With Let's Encrypt the names must belong to a public domain. For names that only exist on your network, set the address of your own ACME server in *System > ACME Certificates*. That module also shows the renewals, the request history and the logs.
+
+After each request or renewal, the command `/usr/local/sbin/deploy-acme-cert` gives the last certificate to BIND. It ignores certificates from the Let's Encrypt staging server. Webmin runs the renewals, so it must stay enabled. The account, certificates and keys are kept in `/data/letsencrypt`.
 
 ## Command-line arguments
 

@@ -88,6 +88,16 @@ create_bind_data_dir() {
   chmod -R u=rwX,g=rwX,o= "${BIND_DATA_DIR}"
 }
 
+# Certbot, used by the ACME module of Webmin, keeps its account, certificates
+# and private keys here.
+create_letsencrypt_dir() {
+  mkdir -p "${DATA_DIR}/letsencrypt"
+  chown root:root "${DATA_DIR}/letsencrypt"
+  chmod 0700 "${DATA_DIR}/letsencrypt"
+  rm -rf /etc/letsencrypt
+  ln -s "${DATA_DIR}/letsencrypt" /etc/letsencrypt
+}
+
 # Volumes created by an older image hold the configuration of an older Webmin.
 # Run the same upgrade as the Debian package does.
 upgrade_webmin_config() {
@@ -119,6 +129,15 @@ create_webmin_data_dir() {
   rm -rf /etc/webmin
   ln -s "${WEBMIN_DATA_DIR}/etc" /etc/webmin
 
+  # state of the modules, such as the history of certificate requests
+  if [ ! -L /var/webmin/modules ]; then
+    if [ ! -d "${WEBMIN_DATA_DIR}/modules" ]; then
+      cp -a /var/webmin/modules "${WEBMIN_DATA_DIR}/modules"
+    fi
+    rm -rf /var/webmin/modules
+    ln -s "${WEBMIN_DATA_DIR}/modules" /var/webmin/modules
+  fi
+
   upgrade_webmin_config
 
   if needs_new_key /etc/webmin/miniserv.pem; then
@@ -142,6 +161,15 @@ configure_webmin() {
   for proto in ssl2 ssl3 tls1 tls1_1; do
     set_conf /etc/webmin/miniserv.conf "no_${proto}" 1
   done
+
+  # Remember when scheduled functions last ran: otherwise the delay before the
+  # next certificate renewal starts again with each new container.
+  set_conf /etc/webmin/miniserv.conf webmincron_last "${WEBMIN_DATA_DIR}/miniserv.lastcrons"
+
+  # share the certificates with DoT and DoH, unless the user changed the command
+  if ! grep -qs '^letsencrypt_after=' /etc/webmin/acme/config; then
+    echo "letsencrypt_after=/usr/local/sbin/deploy-acme-cert" >> /etc/webmin/acme/config
+  fi
 
   # named is the main process of the container and there is no service manager:
   # apply changes with rndc. Stopping named stops the container.
@@ -221,12 +249,14 @@ configure_encrypted_dns() {
       printf '\ninclude "%s";\n' "${globals}" >> /etc/bind/named.conf
     fi
 
+    mkdir -p "${tls_dir}"
+    deploy-acme-cert --no-reload
     if [ ! -s "${tls_dir}/fullchain.pem" ] || [ ! -s "${tls_dir}/privkey.pem" ]; then
       echo "Generating a self-signed certificate for DoT and DoH in ${tls_dir}..."
-      mkdir -p "${tls_dir}"
       openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 1825 \
         -subj "/CN=$(hostname)" -addext "subjectAltName=DNS:$(hostname)" \
         -keyout "${tls_dir}/privkey.pem" -out "${tls_dir}/fullchain.pem" 2> /dev/null
+      touch "${tls_dir}/.managed"
     fi
 
     cat >> "${globals}" <<EOT
@@ -261,6 +291,7 @@ EOT
 create_pid_dir
 create_bind_data_dir
 create_bind_cache_dir
+create_letsencrypt_dir
 
 # allow arguments to be passed to named
 if [[ ${1:0:1} = '-' ]]; then
