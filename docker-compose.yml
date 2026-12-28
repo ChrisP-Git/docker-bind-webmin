@@ -5,12 +5,19 @@ services:
     ports:
     - "53:53/udp"
     - "53:53/tcp"
+    # DNS over TLS and DNS over HTTPS, see BIND_DOT_ENABLED and BIND_DOH_ENABLED
+    # - "853:853/tcp"
+    # - "443:443/tcp"
+    # Only to obtain certificates with the "Certbot built-in webserver"
+    # - "80:80/tcp"
     # Webmin gives root access to the container. It is reachable from the whole
     # network of the host: do not forward this port from the Internet.
     - "10000:10000/tcp"
     environment:
       # When empty, a random password is generated and printed in the logs.
       ROOT_PASSWORD: "${ROOT_PASSWORD:-}"
+      BIND_DOT_ENABLED: "false"
+      BIND_DOH_ENABLED: "false"
     volumes:
     - /srv/docker/bind:/data
     security_opt:

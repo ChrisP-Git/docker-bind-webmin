@@ -9,9 +9,12 @@ Based on Debian 13 (trixie), BIND 9.20 and the current Webmin release. Fork of [
   - [Installation](#installation)
   - [Quickstart](#quickstart)
   - [Security](#security)
+  - [DNS over TLS and DNS over HTTPS](#dns-over-tls-and-dns-over-https)
+  - [Certificates with ACME](#certificates-with-acme)
   - [Command-line arguments](#command-line-arguments)
   - [Persistence](#persistence)
 - [Maintenance](#maintenance)
+  - [Publishing](#publishing)
   - [Upgrading](#upgrading)
   - [Shell Access](#shell-access)
 
@@ -86,6 +89,41 @@ Read the blog post [Deploying a DNS Server using Docker](http://www.damagehead.c
 - By default BIND answers recursive queries only for its own networks. Behind Docker's NAT, clients can appear to come from the Docker bridge, which is one of them. If port 53 is reachable from the Internet, set `allow-recursion` explicitly, or `recursion no;` for an authoritative-only server.
 - Rebuild the image regularly (`make`) to pick up Debian, BIND and Webmin security updates.
 
+## DNS over TLS and DNS over HTTPS
+
+BIND can also answer encrypted queries. Both are disabled by default:
+
+| Variable | Protocol | Port to publish |
+|---|---|---|
+| `BIND_DOT_ENABLED=true` | DNS over TLS | `853:853/tcp` |
+| `BIND_DOH_ENABLED=true` | DNS over HTTPS, at `https://<name>/dns-query` | `443:443/tcp` |
+
+Unencrypted DNS stays available on port 53. The same access rules, such as `allow-recursion`, apply to all protocols.
+
+On first use a self-signed certificate is created in `/data/bind/etc/tls`. Most clients, such as Android's Private DNS and web browsers, refuse it. Get a valid one with the [ACME module](#certificates-with-acme), or replace it by hand: delete the `.managed` file, replace `fullchain.pem` and `privkey.pem`, and restart the container. A certificate installed by hand is never overwritten.
+
+```bash
+dig +tls @<host address> example.com
+dig +https @<host address> example.com
+```
+
+The settings are written to `named.conf.encrypted` and `named.conf.encrypted-options` in `/data/bind/etc` at each start, so do not edit these two files. `named.conf` and the `options` block get an `include` line for them the first time.
+
+## Certificates with ACME
+
+The image includes Certbot, so Webmin can request certificates from Let's Encrypt or another ACME provider. One certificate serves Webmin, DNS over TLS and DNS over HTTPS.
+
+1. In Webmin, open *Webmin > Webmin Configuration > SSL Encryption*, then the *SSL Provider* tab.
+2. Enter all the names that clients use, for example `dns.example.com` and `webmin.example.com`.
+3. Choose how the provider checks that you control these names:
+   - *DNS validation using BIND*: the names must be in a master zone of this server, and the Internet must use this server for that zone. No other port is needed.
+   - *Certbot built-in webserver*: the names must point to your public address, and port 80 must reach the container (`80:80/tcp`).
+4. Set *Automatic renewal interval* to 1 month, then request the certificate. Without it the certificate is not renewed.
+
+With Let's Encrypt the names must belong to a public domain. For names that only exist on your network, set the address of your own ACME server in *System > ACME Certificates*. That module also shows the renewals, the request history and the logs.
+
+After each request or renewal, the command `/usr/local/sbin/deploy-acme-cert` gives the last certificate to BIND. It ignores certificates from the Let's Encrypt staging server. Webmin runs the renewals, so it must stay enabled. The account, certificates and keys are kept in `/data/letsencrypt`.
+
 ## Command-line arguments
 
 You can customize the launch command of BIND server by specifying arguments to `named` on the `docker run` command. For example the following command prints the help menu of `named` command:
@@ -125,6 +163,10 @@ If you need to run Webmin behind a reverse-proxy such as Nginx, you can tweak th
    Defaults to empty (no referrer).
 
 # Maintenance
+
+## Publishing
+
+The [Docker image](.github/workflows/docker.yml) workflow builds and tests the image for amd64 (Intel, AMD) and arm64 (64-bit ARM, such as a Raspberry Pi with a 64-bit system) on each pull request. When `master` changes, or when the workflow is run by hand, it also publishes it to Docker Hub as `latest` and as `<date>-<commit>`. It needs a `DOCKERHUB_TOKEN` repository secret: a Docker Hub access token with read and write permissions.
 
 ## Upgrading
 

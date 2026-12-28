@@ -29,6 +29,8 @@ WEBMIN_ENABLED=${WEBMIN_ENABLED:-true}
 WEBMIN_INIT_SSL_ENABLED=${WEBMIN_INIT_SSL_ENABLED:-true}
 WEBMIN_INIT_REDIRECT_PORT=${WEBMIN_INIT_REDIRECT_PORT:-10000}
 WEBMIN_INIT_REFERERS=${WEBMIN_INIT_REFERERS:-NONE}
+BIND_DOT_ENABLED=${BIND_DOT_ENABLED:-false}
+BIND_DOH_ENABLED=${BIND_DOH_ENABLED:-false}
 
 BIND_DATA_DIR=${DATA_DIR}/bind
 WEBMIN_DATA_DIR=${DATA_DIR}/webmin
@@ -86,6 +88,16 @@ create_bind_data_dir() {
   chmod -R u=rwX,g=rwX,o= "${BIND_DATA_DIR}"
 }
 
+# Certbot, used by the ACME module of Webmin, keeps its account, certificates
+# and private keys here.
+create_letsencrypt_dir() {
+  mkdir -p "${DATA_DIR}/letsencrypt"
+  chown root:root "${DATA_DIR}/letsencrypt"
+  chmod 0700 "${DATA_DIR}/letsencrypt"
+  rm -rf /etc/letsencrypt
+  ln -s "${DATA_DIR}/letsencrypt" /etc/letsencrypt
+}
+
 # Volumes created by an older image hold the configuration of an older Webmin.
 # Run the same upgrade as the Debian package does.
 upgrade_webmin_config() {
@@ -117,6 +129,15 @@ create_webmin_data_dir() {
   rm -rf /etc/webmin
   ln -s "${WEBMIN_DATA_DIR}/etc" /etc/webmin
 
+  # state of the modules, such as the history of certificate requests
+  if [ ! -L /var/webmin/modules ]; then
+    if [ ! -d "${WEBMIN_DATA_DIR}/modules" ]; then
+      cp -a /var/webmin/modules "${WEBMIN_DATA_DIR}/modules"
+    fi
+    rm -rf /var/webmin/modules
+    ln -s "${WEBMIN_DATA_DIR}/modules" /var/webmin/modules
+  fi
+
   upgrade_webmin_config
 
   if needs_new_key /etc/webmin/miniserv.pem; then
@@ -140,6 +161,15 @@ configure_webmin() {
   for proto in ssl2 ssl3 tls1 tls1_1; do
     set_conf /etc/webmin/miniserv.conf "no_${proto}" 1
   done
+
+  # Remember when scheduled functions last ran: otherwise the delay before the
+  # next certificate renewal starts again with each new container.
+  set_conf /etc/webmin/miniserv.conf webmincron_last "${WEBMIN_DATA_DIR}/miniserv.lastcrons"
+
+  # share the certificates with DoT and DoH, unless the user changed the command
+  if ! grep -qs '^letsencrypt_after=' /etc/webmin/acme/config; then
+    echo "letsencrypt_after=/usr/local/sbin/deploy-acme-cert" >> /etc/webmin/acme/config
+  fi
 
   # named is the main process of the container and there is no service manager:
   # apply changes with rndc. Stopping named stops the container.
@@ -187,9 +217,81 @@ first_init() {
   fi
 }
 
+# DNS over TLS (853/tcp) and DNS over HTTPS (443/tcp). The settings are kept in
+# two generated files, included from the user's configuration the first time.
+configure_encrypted_dns() {
+  local options=/etc/bind/named.conf.encrypted-options
+  local globals=/etc/bind/named.conf.encrypted
+  local tls_dir=/etc/bind/tls
+  local enabled=false file current family
+
+  if [ "${BIND_DOT_ENABLED}" == "true" ] || [ "${BIND_DOH_ENABLED}" == "true" ]; then
+    enabled=true
+  fi
+  # never enabled on this volume: leave the configuration alone
+  if [ "${enabled}" == "false" ] && [ ! -e "${options}" ]; then
+    return
+  fi
+
+  echo "// Generated at each start from BIND_DOT_ENABLED and BIND_DOH_ENABLED" \
+    | tee "${options}" > "${globals}"
+
+  if [ "${enabled}" == "true" ]; then
+    if ! grep -rqsF "\"${options}\"" /etc/bind/ --include='named.conf*'; then
+      file="$(grep -lE '^[[:space:]]*options([[:space:]]*\{|[[:space:]]*$)' \
+        /etc/bind/named.conf.options /etc/bind/named.conf 2> /dev/null | head -n 1)" || true
+      if [ -z "${file}" ]; then
+        echo >&2 "error: no options block found in /etc/bind, DoT and DoH are not enabled"
+        return
+      fi
+      OPTIONS_FILE="${options}" perl -0777 -pi -e \
+        's/^([ \t]*options\s*\{)/$1\n\tinclude "$ENV{OPTIONS_FILE}";/m' "${file}"
+      printf '\ninclude "%s";\n' "${globals}" >> /etc/bind/named.conf
+    fi
+
+    mkdir -p "${tls_dir}"
+    deploy-acme-cert --no-reload
+    if [ ! -s "${tls_dir}/fullchain.pem" ] || [ ! -s "${tls_dir}/privkey.pem" ]; then
+      echo "Generating a self-signed certificate for DoT and DoH in ${tls_dir}..."
+      openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 1825 \
+        -subj "/CN=$(hostname)" -addext "subjectAltName=DNS:$(hostname)" \
+        -keyout "${tls_dir}/privkey.pem" -out "${tls_dir}/fullchain.pem" 2> /dev/null
+      touch "${tls_dir}/.managed"
+    fi
+
+    cat >> "${globals}" <<EOT
+tls encrypted-dns {
+  cert-file "${tls_dir}/fullchain.pem";
+  key-file "${tls_dir}/privkey.pem";
+  protocols { TLSv1.2; TLSv1.3; };
+};
+EOT
+
+    # Any listen-on statement replaces the default one, which is port 53 on all
+    # addresses: write it out unless the user has their own.
+    current="$(named-checkconf -p 2> /dev/null)" || true
+    for family in listen-on listen-on-v6; do
+      if ! grep -qE "^[[:space:]]*${family} " <<< "${current}"; then
+        echo "${family} port 53 { any; };" >> "${options}"
+      fi
+      if [ "${BIND_DOT_ENABLED}" == "true" ]; then
+        echo "${family} port 853 tls encrypted-dns { any; };" >> "${options}"
+      fi
+      if [ "${BIND_DOH_ENABLED}" == "true" ]; then
+        # "default" is the built-in HTTP endpoint, /dns-query
+        echo "${family} port 443 tls encrypted-dns http default { any; };" >> "${options}"
+      fi
+    done
+  fi
+
+  chown -R "${BIND_USER}:${BIND_USER}" "${BIND_DATA_DIR}/etc"
+  chmod -R u=rwX,g=rwX,o= "${BIND_DATA_DIR}/etc"
+}
+
 create_pid_dir
 create_bind_data_dir
 create_bind_cache_dir
+create_letsencrypt_dir
 
 # allow arguments to be passed to named
 if [[ ${1:0:1} = '-' ]]; then
@@ -211,6 +313,8 @@ if [[ -z ${1} ]]; then
     echo "Starting webmin..."
     /etc/webmin/start
   fi
+
+  configure_encrypted_dns
 
   if ! named-checkconf >&2; then
     echo >&2 "error: the BIND configuration is invalid, see the message above."
