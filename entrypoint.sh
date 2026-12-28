@@ -151,6 +151,9 @@ create_webmin_data_dir() {
     rm -rf "${tmp}"
   fi
 
+  # list of modules cached by another version of the image
+  rm -f /etc/webmin/module.infos.cache
+
   # only root runs Webmin; older images left its private key world-readable
   chown -R root:root "${WEBMIN_DATA_DIR}"
   chmod -R go= "${WEBMIN_DATA_DIR}"
