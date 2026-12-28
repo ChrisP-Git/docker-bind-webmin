@@ -13,6 +13,7 @@ Based on Debian 13 (trixie), BIND 9.20 and the current Webmin release. Fork of [
   - [Command-line arguments](#command-line-arguments)
   - [Persistence](#persistence)
 - [Maintenance](#maintenance)
+  - [Publishing](#publishing)
   - [Upgrading](#upgrading)
   - [Shell Access](#shell-access)
 
@@ -146,6 +147,10 @@ If you need to run Webmin behind a reverse-proxy such as Nginx, you can tweak th
    Defaults to empty (no referrer).
 
 # Maintenance
+
+## Publishing
+
+The [Docker image](.github/workflows/docker.yml) workflow builds and tests the image on each pull request. When `master` changes, or when the workflow is run by hand, it also publishes it to Docker Hub as `latest` and as `<date>-<commit>`. It needs a `DOCKERHUB_TOKEN` repository secret: a Docker Hub access token with read and write permissions.
 
 ## Upgrading
 
