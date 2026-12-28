@@ -20,7 +20,16 @@ env:
 
 jobs:
   image:
-    runs-on: ubuntu-latest
+    # Native machines for both architectures, no emulation
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    name: image (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,18 +56,35 @@ jobs:
             docker exec bind dig "$protocol" +short @127.0.0.1 version.bind CH TXT | grep '^"9\.'
           done
 
-      - name: Publish
+      - name: Push ${{ matrix.arch }}
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
         env:
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          ARCH: ${{ matrix.arch }}
         run: |
           if [ -z "$DOCKERHUB_TOKEN" ]; then
             echo "::error::The DOCKERHUB_TOKEN repository secret is missing"
             exit 1
           fi
           echo "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          docker tag "$IMAGE:latest" "$IMAGE:${GITHUB_SHA::7}-$ARCH"
+          docker push "$IMAGE:${GITHUB_SHA::7}-$ARCH"
+
+  # Only when both architectures passed their tests: one tag for both, Docker
+  # pulls the right one.
+  publish:
+    needs: image
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Publish
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          echo "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          commit="${GITHUB_SHA::7}"
           # A dated tag next to latest makes it possible to go back
-          version="$(date --utc +%Y%m%d)-${GITHUB_SHA::7}"
-          docker tag "$IMAGE:latest" "$IMAGE:$version"
-          docker push "$IMAGE:$version"
-          docker push "$IMAGE:latest"
+          docker buildx imagetools create \
+            --tag "$IMAGE:$(date --utc +%Y%m%d)-$commit" --tag "$IMAGE:latest" \
+            "$IMAGE:$commit-amd64" "$IMAGE:$commit-arm64"

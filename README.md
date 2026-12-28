@@ -150,7 +150,7 @@ If you need to run Webmin behind a reverse-proxy such as Nginx, you can tweak th
 
 ## Publishing
 
-The [Docker image](.github/workflows/docker.yml) workflow builds and tests the image on each pull request. When `master` changes, or when the workflow is run by hand, it also publishes it to Docker Hub as `latest` and as `<date>-<commit>`. It needs a `DOCKERHUB_TOKEN` repository secret: a Docker Hub access token with read and write permissions.
+The [Docker image](.github/workflows/docker.yml) workflow builds and tests the image for amd64 (Intel, AMD) and arm64 (64-bit ARM, such as a Raspberry Pi with a 64-bit system) on each pull request. When `master` changes, or when the workflow is run by hand, it also publishes it to Docker Hub as `latest` and as `<date>-<commit>`. It needs a `DOCKERHUB_TOKEN` repository secret: a Docker Hub access token with read and write permissions.
 
 ## Upgrading
 
