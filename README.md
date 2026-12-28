@@ -11,6 +11,7 @@ Based on Debian 13 (trixie), BIND 9.20 and the current Webmin release. Fork of [
   - [Security](#security)
   - [DNS over TLS and DNS over HTTPS](#dns-over-tls-and-dns-over-https)
   - [Certificates with ACME](#certificates-with-acme)
+  - [Webmin modules](#webmin-modules)
   - [Command-line arguments](#command-line-arguments)
   - [Persistence](#persistence)
 - [Maintenance](#maintenance)
@@ -123,6 +124,10 @@ The image includes Certbot, so Webmin can request certificates from Let's Encryp
 With Let's Encrypt the names must belong to a public domain. For names that only exist on your network, set the address of your own ACME server in *System > ACME Certificates*. That module also shows the renewals, the request history and the logs.
 
 After each request or renewal, the command `/usr/local/sbin/deploy-acme-cert` gives the last certificate to BIND. It ignores certificates from the Let's Encrypt staging server. Webmin runs the renewals, so it must stay enabled. The account, certificates and keys are kept in `/data/letsencrypt`.
+
+## Webmin modules
+
+Only the Webmin modules that are useful in this container are kept: BIND DNS Server, ACME Certificates, Webmin configuration, users, servers index and action log, configuration backup, File Manager and terminals. A few others stay installed but hidden, because these modules use their code. To keep one more, add it to [prune-webmin-modules.sh](prune-webmin-modules.sh) and build the image.
 
 ## Command-line arguments
 
