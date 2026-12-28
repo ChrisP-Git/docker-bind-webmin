@@ -5,10 +5,9 @@ services:
     ports:
     - "53:53/udp"
     - "53:53/tcp"
-    # Webmin gives root access to the container: only this host can reach it.
-    # To open it to your LAN, use the LAN address of the host instead, for
-    # example "192.168.1.10:10000:10000/tcp". Never expose it to the Internet.
-    - "127.0.0.1:10000:10000/tcp"
+    # Webmin gives root access to the container. It is reachable from the whole
+    # network of the host: do not forward this port from the Internet.
+    - "10000:10000/tcp"
     environment:
       # When empty, a random password is generated and printed in the logs.
       ROOT_PASSWORD: "${ROOT_PASSWORD:-}"

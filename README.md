@@ -80,7 +80,7 @@ Read the blog post [Deploying a DNS Server using Docker](http://www.damagehead.c
 
 ## Security
 
-- Webmin is a root shell on the container. The examples publish it on `127.0.0.1` only. To reach it from other machines, publish it on a LAN address (`--publish 192.168.1.10:10000:10000/tcp`), use an SSH tunnel, or a reverse proxy with authentication. Do not expose it to the Internet.
+- Webmin is a root shell on the container. The [docker-compose.yml](docker-compose.yml) file publishes it on all the addresses of the host, so that it is reachable from your network at `https://<host address>:10000`. Do not forward this port from the Internet. The `docker run` examples publish it on `127.0.0.1` only: use `--publish 10000:10000/tcp` to open it to your network.
 - The Webmin TLS certificate and the `rndc` key are generated on first start and kept in `/data`. To renew them, delete `/data/webmin/etc/miniserv.pem` or `/data/bind/etc/rndc.key` and restart the container.
 - The [docker-compose.yml](docker-compose.yml) file drops the Linux capabilities that the image does not need and sets `no-new-privileges`.
 - By default BIND answers recursive queries only for its own networks. Behind Docker's NAT, clients can appear to come from the Docker bridge, which is one of them. If port 53 is reachable from the Internet, set `allow-recursion` explicitly, or `recursion no;` for an authoritative-only server.
@@ -169,7 +169,7 @@ Back up `/data` first. On first start the container upgrades the Webmin configur
 
 - `allow-transfer` is set if you have secondary servers: zone transfers are now refused by default.
 - `ROOT_PASSWORD` is set if you relied on the default password `password`, which no longer exists.
-- Webmin is published on an address you can reach (see [Security](#security)).
+- Webmin is published on an address you can reach if you use `docker run` (see [Security](#security)).
 
 ## Shell Access
 
